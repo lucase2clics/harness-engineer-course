@@ -1,0 +1,19 @@
+{
+  "name": "harness-engineer",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "bun check"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  },
+  "dependencies": {
+    "@ai-sdk/google": "^4.0.111",
+    "ai": "^7.0.162"
+  }
+}
