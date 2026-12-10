@@ -1,13 +1,19 @@
 import { ToolLoopAgent, isStepCount, tool } from "ai";
-import { google,  } from "@ai-sdk/google";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { execSync } from "node:child_process";
-import type {GoogleModelId} from "@ai-sdk/google/internal";
 
 const cwd = resolve(process.argv[2] || process.cwd());
-const model = process.env.GOOGLE_AI_MODEL;
+
+const SAFE_PREFIXES = [
+    "ls", "cat", "echo", "pwd", "which", "find",
+    "head", "tail", "wc", "git log", "git status", "git diff",
+];
+
+function isSafe(command: string): boolean {
+    return SAFE_PREFIXES.some((p) => command.trim().startsWith(p));
+}
 
 const read = tool({
     description: `Read a file from the project. Returns numbered lines.
@@ -85,15 +91,6 @@ EXAMPLES:
     },
 });
 
-const SAFE_PREFIXES = [
-    "ls", "cat", "echo", "pwd", "which", "find",
-    "head", "tail", "wc", "git log", "git status", "git diff",
-];
-
-function isSafe(command: string): boolean {
-    return SAFE_PREFIXES.some((p) => command.trim().startsWith(p));
-}
-
 const bash = tool({
     description: `Execute a shell command in the working directory.
 WHEN TO USE: running build commands, installing packages, running tests,
@@ -122,7 +119,7 @@ DO NOT USE FOR: reading files (use read), searching code (use grep).`,
 });
 
 const agent = new ToolLoopAgent({
-    model: google(model as GoogleModelId),
+    model: "recursive/flint-v1.1",
     instructions: `You are a coding agent.\nWorking directory: ${cwd}`,
     tools: { read, grep, bash },
     stopWhen: isStepCount(10),
