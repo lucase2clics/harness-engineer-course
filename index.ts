@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { execSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { buildSystemPrompt } from "./src/system";
 
 const cwd = resolve(process.argv[2] || process.cwd());
 
@@ -168,22 +169,18 @@ EXAMPLES:
     },
 });
 
-// TODO: one to find
+const instructions = buildSystemPrompt({
+    workingDirectory: cwd,
+    sandboxType: "local",
+    toolNames: Object.keys({ read, grep, bash }),
+});
+
+const tools = { read, grep, bash };
+
 const agent = new ToolLoopAgent({
     model: "nvidia/nemotron-3.5-lightning-free",
-    instructions: `You are a coding agent working in: ${cwd}
- 
-# Agency
-- USE your tools. Read files, search code, run commands, then answer.
-- Do NOT explain what you WOULD do. Actually do it.
-- Prefer grep for searching, read for viewing files.
-- Use bash only for commands that aren't covered by other tools.
- 
-# Guardrails
-- Prefer simple, minimal changes
-- Search before creating, and reuse existing patterns
-- No new dependencies without asking`,
-    tools: { read, grep, bash },
+    instructions,
+    tools,
     stopWhen: isStepCount(10),
 });
 
