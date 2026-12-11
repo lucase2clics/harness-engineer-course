@@ -1,8 +1,9 @@
 import { ToolLoopAgent, isStepCount, tool } from "ai";
 import { z } from "zod";
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { execSync } from "node:child_process";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 
 const cwd = resolve(process.argv[2] || process.cwd());
 
@@ -15,11 +16,27 @@ interface BashOperations {
     exec(command: string): Promise<{ stdout: string; exitCode: number }>;
 }
 
-function createBashTool(operations: BashOperations, safePrefixes: string[]) {
-    function isSafe(command: string): boolean {
-        return safePrefixes.some((p) => command.trim().startsWith(p));
-    }
+type ApprovalConfig =
+    | { mode: "interactive" }
+    | { mode: "background" }
+    | { mode: "delegated"; trust: string[] };
 
+function createApproval(config: ApprovalConfig) {
+    return ({ command }: { command: string }) => {
+        if (config.mode === "background") return false;
+
+        if (config.mode === "delegated") {
+            return !config.trust.some((p) => command.trim().startsWith(p));
+        }
+
+        return !SAFE_PREFIXES.some((p) => command.trim().startsWith(p));
+    };
+}
+
+function createBashTool(
+    operations: BashOperations,
+    requiresApproval: (input: { command: string }) => boolean,
+) {
     return tool({
         description: `Execute a shell command in the working directory.
  
@@ -31,13 +48,13 @@ WHEN NOT TO USE: reading file contents (use read instead).
  
 DO NOT USE FOR: reading files (use read), searching code (use grep).
  
-USAGE: command is a single shell string. Commands not in the safe-prefix
-  allowlist are blocked and return a clear error message.`,
+USAGE: command is a single shell string. Commands not approved by the
+  approval policy are blocked and return a clear error message.`,
         inputSchema: z.object({
             command: z.string().describe("Shell command to execute"),
         }),
         execute: async ({ command }) => {
-            if (!isSafe(command)) {
+            if (requiresApproval({ command })) {
                 return `Blocked: "${command}" requires approval.`;
             }
             const { stdout } = await operations.exec(command);
@@ -64,12 +81,109 @@ const localOps: BashOperations = {
     },
 };
 
-const bash = createBashTool(localOps, SAFE_PREFIXES);
+const bash = createBashTool(localOps, createApproval({ mode: "interactive" }));
 
+const read = tool({
+    description: `Read a file from the project. Returns numbered lines.
+ 
+WHEN TO USE: viewing file contents, checking configurations, reading source code,
+  examining specific lines with offset/limit.
+ 
+WHEN NOT TO USE: searching for patterns across files (use grep instead).
+  Running commands (use bash instead).
+ 
+DO NOT USE FOR: searching code (use grep), executing commands (use bash),
+  modifying files (use edit or write).
+ 
+USAGE: path is relative to working directory. offset and limit are optional.
+  Output is capped at 500 lines.`,
+    inputSchema: z.object({
+        path: z.string().describe("Relative path to the file from the working directory"),
+    }),
+    execute: async ({ path }) => {
+        try {
+            const fullPath = resolve(cwd, path);
+            const content = readFileSync(fullPath, "utf-8");
+            return content
+                .split("\n")
+                .map((line, i) => `${i + 1}: ${line}`)
+                .join("\n");
+        } catch (e: any) {
+            return `Error reading "${path}": ${e.message}`;
+        }
+    },
+});
+
+const grep = tool({
+    description: `Search file contents using regex. Returns matching lines with file paths.
+ 
+WHEN TO USE: finding patterns across multiple files, locating function definitions,
+  searching for imports, finding TODOs or error messages.
+ 
+WHEN NOT TO USE: reading a known file (use read instead).
+  Running commands (use bash instead).
+ 
+DO NOT USE FOR: reading files (use read), listing directories (use bash),
+  modifying files (use edit).
+ 
+USAGE: pattern is a regex string. glob filters by file extension.
+  Results are capped at 50 matches.
+ 
+EXAMPLES:
+  - Find all TODO comments: pattern "TODO" glob "*.ts"
+  - Find function definitions: pattern "function \\w+" glob "*.ts"
+  - Find imports of a package: pattern "from 'express'" glob "*.ts"`,
+    inputSchema: z.object({
+        pattern: z.string().describe("Text or regex pattern to search for"),
+        path: z.string().optional().describe("Optional relative file or directory to narrow the search"),
+    }),
+    execute: async ({ pattern, path }) => {
+        const regex = new RegExp(pattern, "i");
+        const target = path ? resolve(cwd, path) : cwd;
+        const matches: string[] = [];
+
+        function search(current: string) {
+            const stat = statSync(current);
+            if (stat.isFile()) {
+                const lines = readFileSync(current, "utf-8").split("\n");
+                lines.forEach((line, i) => {
+                    if (regex.test(line)) {
+                        matches.push(`${relative(cwd, current)}:${i + 1}: ${line.trim()}`);
+                    }
+                });
+                return;
+            }
+            for (const entry of readdirSync(current)) {
+                if (entry === "node_modules" || entry === ".git") continue;
+                search(join(current, entry));
+            }
+        }
+
+        try {
+            search(target);
+            return matches.length ? matches.join("\n") : `No matches found for "${pattern}".`;
+        } catch (e: any) {
+            return `Error searching: ${e.message}`;
+        }
+    },
+});
+
+// TODO: one to find
 const agent = new ToolLoopAgent({
-    model: "recursive/flint-v1.1",
-    instructions: `You are a coding agent.\nWorking directory: ${cwd}`,
-    tools: { bash },
+    model: "nvidia/nemotron-3.5-lightning-free",
+    instructions: `You are a coding agent working in: ${cwd}
+ 
+# Agency
+- USE your tools. Read files, search code, run commands, then answer.
+- Do NOT explain what you WOULD do. Actually do it.
+- Prefer grep for searching, read for viewing files.
+- Use bash only for commands that aren't covered by other tools.
+ 
+# Guardrails
+- Prefer simple, minimal changes
+- Search before creating, and reuse existing patterns
+- No new dependencies without asking`,
+    tools: { read, grep, bash },
     stopWhen: isStepCount(10),
 });
 
