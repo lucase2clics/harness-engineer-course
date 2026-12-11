@@ -4,7 +4,13 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { buildSystemPrompt } from "./src/system";
 import { createLocalSandbox } from "./src/sandbox-local";
+import { createJustBashSandbox } from "./src/sandbox-just-bash";
 import { createReadTool, createGrepTool, createBashTool } from "./src/tools";
+
+type ApprovalConfig =
+    | { mode: "interactive" }
+    | { mode: "background" }
+    | { mode: "delegated"; trust: string[] };
 
 const cwd = resolve(process.argv[2] || process.cwd());
 const agentsPath = join(cwd, "AGENTS.md");
@@ -17,10 +23,13 @@ const SAFE_PREFIXES = [
     "head", "tail", "wc", "git log", "git status", "git diff",
 ];
 
-type ApprovalConfig =
-    | { mode: "interactive" }
-    | { mode: "background" }
-    | { mode: "delegated"; trust: string[] };
+const sandboxType = process.env.SANDBOX || "local";
+const sandbox =
+    sandboxType === "just-bash"
+        ? await createJustBashSandbox(cwd)
+        : createLocalSandbox(cwd);
+
+console.error(`Sandbox: ${sandbox.type}`);
 
 function createApproval(config: ApprovalConfig) {
     return ({ command }: { command: string }) => {
@@ -33,9 +42,6 @@ function createApproval(config: ApprovalConfig) {
         return !SAFE_PREFIXES.some((p) => command.trim().startsWith(p));
     };
 }
-
-const sandbox = createLocalSandbox(cwd);
-console.error(`Sandbox: ${sandbox.type}`);
 
 const tools = {
     read: createReadTool(sandbox),
