@@ -2,11 +2,15 @@ import { ToolLoopAgent, isStepCount, tool } from "ai";
 import { z } from "zod";
 import { resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { buildSystemPrompt } from "./src/system";
 
 const cwd = resolve(process.argv[2] || process.cwd());
+const agentsPath = join(cwd, "AGENTS.md");
+const projectContext = existsSync(agentsPath)
+    ? readFileSync(agentsPath, "utf-8")
+    : undefined;
 
 const SAFE_PREFIXES = [
     "ls", "cat", "echo", "pwd", "which", "find",
@@ -83,6 +87,7 @@ const localOps: BashOperations = {
 };
 
 const bash = createBashTool(localOps, createApproval({ mode: "interactive" }));
+// const bash = createBashTool(localOps, createApproval({ mode: "background" }));
 
 const read = tool({
     description: `Read a file from the project. Returns numbered lines.
@@ -173,18 +178,27 @@ const instructions = buildSystemPrompt({
     workingDirectory: cwd,
     sandboxType: "local",
     toolNames: Object.keys({ read, grep, bash }),
+    projectContext
 });
 
 const tools = { read, grep, bash };
 
 const agent = new ToolLoopAgent({
-    model: "nvidia/nemotron-3.5-lightning-free",
+    model: "recursive/flint-v1.1",
     instructions,
     tools,
     stopWhen: isStepCount(10),
 });
 
 const prompt = process.argv.slice(3).join(" ") || "Hello!";
-const { text, steps } = await agent.generate({ prompt });
+const t0 = Date.now();
+const { text, steps } = await agent.generate({
+    prompt,
+    onStepFinish: (s) => {
+        const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+        console.log(`[${elapsed}s] step done (${s.finishReason})`);
+        for (const c of s.toolCalls) console.log("  →", c.toolName, JSON.stringify(c.input).slice(0, 120));
+    },
+});
 console.log(text);
 console.log(`\n(${steps.length} steps)`);
