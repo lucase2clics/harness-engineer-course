@@ -68,6 +68,11 @@ const agent = new ToolLoopAgent({
     instructions,
     tools,
     stopWhen: isStepCount(10),
+    onStepEnd: ({ usage, stepNumber }) => {
+        console.error(
+            `Step ${stepNumber}: ${usage.inputTokens} input, ${usage.outputTokens} output`,
+        );
+    }
 });
 
 // 3. Run the agent inside the lifecycle
