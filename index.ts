@@ -4,31 +4,10 @@ import { readFileSync, existsSync } from "node:fs";
 import { buildSystemPrompt } from "./src/system";
 import { createLocalSandbox } from "./src/sandbox-local";
 import { createJustBashSandbox } from "./src/sandbox-just-bash";
-import { createReadTool, createGrepTool, createBashTool } from "./src/tools";
+import {createReadTool, createGrepTool, createBashTool, createTaskTool} from "./src/tools";
 import type { Sandbox, SandboxLifecycle } from "./src/sandbox";
 import {addCacheControl} from "./src/cache.ts";
-
-type ApprovalConfig =
-    | { mode: "interactive" }
-    | { mode: "background" }
-    | { mode: "delegated"; trust: string[] };
-
-const SAFE_PREFIXES = [
-    "ls", "cat", "echo", "pwd", "which", "find",
-    "head", "tail", "wc", "git log", "git status", "git diff",
-];
-
-function createApproval(config: ApprovalConfig) {
-    return ({ command }: { command: string }) => {
-        if (config.mode === "background") return false;
-
-        if (config.mode === "delegated") {
-            return !config.trust.some((p) => command.trim().startsWith(p));
-        }
-
-        return !SAFE_PREFIXES.some((p) => command.trim().startsWith(p));
-    };
-}
+import { createApproval } from "./src/approval";
 
 // Pick the backend from the SANDBOX env var (local by default).
 async function createSandboxByEnv(dir: string): Promise<Sandbox> {
@@ -54,20 +33,25 @@ const lifecycle: SandboxLifecycle = {};
 const tools = {
     read: createReadTool(sandbox),
     grep: createGrepTool(sandbox),
-    bash: createBashTool(sandbox, createApproval({ mode: "interactive" })),
+    bash: createBashTool(sandbox, createApproval({ mode: "interactive" }))
 };
+
+const toolsWithDelegation = {
+    ...tools,
+    task: createTaskTool(sandbox, { read: tools.read, grep: tools.grep })
+}
 
 const instructions = buildSystemPrompt({
     workingDirectory: cwd,
     sandboxType: sandbox.type,
-    toolNames: Object.keys(tools),
+    toolNames: Object.keys(toolsWithDelegation),
     projectContext,
 });
 
 const agent = new ToolLoopAgent({
     model: "recursive/flint-v1.1",
     instructions,
-    tools,
+    tools: toolsWithDelegation,
     stopWhen: isStepCount(10),
     onStepEnd: ({ usage, stepNumber }) => {
         console.error(
