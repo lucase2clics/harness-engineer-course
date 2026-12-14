@@ -6,6 +6,7 @@ import { createLocalSandbox } from "./src/sandbox-local";
 import { createJustBashSandbox } from "./src/sandbox-just-bash";
 import { createReadTool, createGrepTool, createBashTool } from "./src/tools";
 import type { Sandbox, SandboxLifecycle } from "./src/sandbox";
+import {addCacheControl} from "./src/cache.ts";
 
 type ApprovalConfig =
     | { mode: "interactive" }
@@ -74,7 +75,7 @@ const agent = new ToolLoopAgent({
         );
     },
     prepareStep: ({ messages }) => ({
-        messages: pruneMessages({ messages, toolCalls: "before-last-3-messages" }),
+        messages: addCacheControl(pruneMessages({ messages, toolCalls: "before-last-3-messages" })),
     })
 });
 
