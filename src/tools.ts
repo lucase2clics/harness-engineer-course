@@ -12,6 +12,16 @@ function shellQuote(value: string): string {
     return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+const SPAWN_PERMISSIONS: Record<string, string[]> = {
+    orchestrator: ["explorer", "executor", "reviewer"],
+    executor: ["explorer"],
+    explorer: [],
+};
+
+function canSpawn(parentRole: string, subagentType: string): boolean {
+    return SPAWN_PERMISSIONS[parentRole]?.includes(subagentType) ?? false;
+}
+
 export function createReadTool(sandbox: Sandbox) {
     return tool({
         description: `Read a file from the project. Returns numbered lines.
@@ -138,18 +148,59 @@ USAGE: command is a single shell string. Commands not approved by the
     });
 }
 
+function buildExplorer(sandbox: Sandbox, parentTools: { read: any; grep: any }) {
+    return new ToolLoopAgent({
+        model: "nvidia/nemotron-3.5-lightning-free",
+        instructions: `You are an explorer agent. Investigate and report back concisely.
+Working directory: ${sandbox.workingDirectory}`,
+        tools: { read: parentTools.read, grep: parentTools.grep },
+        stopWhen: isStepCount(5),
+    });
+}
+
+function buildExecutor(sandbox: Sandbox, parentTools: { read: any; grep: any }) {
+    const executorBash = createBashTool(
+        sandbox,
+        createApproval({
+            mode: "delegated",
+            trust: ["npm test", "npm run build", "npx tsc"],
+        }),
+    );
+    return new ToolLoopAgent({
+        model: "recursive/flint-v1.1",
+        instructions: `You are an executor agent. Follow instructions precisely.
+Working directory: ${sandbox.workingDirectory}
+Do NOT ask questions. Do NOT explore beyond what's needed. Execute the task.`,
+        tools: { read: parentTools.read, grep: parentTools.grep, bash: executorBash },
+        stopWhen: isStepCount(15),
+    });
+}
+
+// Each role has its own tool set, so accept an agent with any tools.
+async function runSubagent(role: string, agent: ToolLoopAgent<never, any, any>, description: string) {
+    try {
+        const { text, steps } = await agent.generate({ prompt: description });
+        return text ? `[${role}: ${steps.length} steps]\n${text}` : `(no response from ${role})`;
+    } catch (e: any) {
+        return `${role} error: ${e.message}`;
+    }
+}
+
 export function createTaskTool(
     sandbox: Sandbox,
     parentTools: { read: any; grep: any },
 ) {
     return tool({
         description: `Delegate work to a subagent.
-Explorer (default): read-only research with a fast model.
-Executor: implementation with a stronger model and delegated trust on bash.
+Explorer (default): read-only research with Haiku. Use for searching across files,
+  understanding patterns, and gathering context.
+Executor: implementation with Sonnet and delegated bash. Use for focused
+  changes with explicit instructions and a known verification step.
  
 WHEN TO USE: research across many files (explorer), bulk implementation (executor).
-WHEN NOT TO USE: ambiguous requirements (use askUser),
-  architectural decisions (the parent decides).`,
+WHEN NOT TO USE: ambiguous requirements (use askUser), architectural decisions
+  (the parent decides).
+DO NOT USE FOR: single-step tasks the parent can do directly.`,
         inputSchema: z.object({
             description: z.string().describe("Task instructions for the subagent"),
             subagentType: z
@@ -158,54 +209,11 @@ WHEN NOT TO USE: ambiguous requirements (use askUser),
                 .describe("Subagent role"),
         }),
         execute: async ({ description, subagentType }) => {
-            if (subagentType === "executor") {
-                const executorBash = createBashTool(
-                    sandbox,
-                    createApproval({
-                        mode: "delegated",
-                        trust: ["npm test", "npm run build", "npx tsc"],
-                    }),
-                );
-
-                const executor = new ToolLoopAgent({
-                    model: "nvidia/nemotron-3.5-lightning-free",
-                    instructions: `You are an executor agent. Follow instructions precisely.
-Working directory: ${sandbox.workingDirectory}
-Do NOT ask questions. Do NOT explore beyond what's needed. Execute the task.`,
-                    tools: {
-                        read: parentTools.read,
-                        grep: parentTools.grep,
-                        bash: executorBash,
-                    },
-                    stopWhen: isStepCount(15),
-                });
-
-                try {
-                    const { text, steps } = await executor.generate({ prompt: description });
-                    return text
-                        ? `[Executor: ${steps.length} steps]\n${text}`
-                        : "(no response from executor)";
-                } catch (e: any) {
-                    return `Executor error: ${e.message}`;
-                }
-            }
-
-            const explorer = new ToolLoopAgent({
-                model: "nvidia/nemotron-3.5-lightning-free",
-                instructions: `You are an explorer agent. Investigate and report back concisely.
-Working directory: ${sandbox.workingDirectory}`,
-                tools: { read: parentTools.read, grep: parentTools.grep },
-                stopWhen: isStepCount(5),
-            });
-
-            try {
-                const { text, steps } = await explorer.generate({ prompt: description });
-                return text
-                    ? `[Explorer: ${steps.length} steps]\n${text}`
-                    : "(no response from explorer)";
-            } catch (e: any) {
-                return `Explorer error: ${e.message}`;
-            }
+            const agent =
+                subagentType === "executor"
+                    ? buildExecutor(sandbox, parentTools)
+                    : buildExplorer(sandbox, parentTools);
+            return runSubagent(subagentType, agent, description);
         },
     });
 }
