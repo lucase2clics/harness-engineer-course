@@ -1,4 +1,4 @@
-import { ToolLoopAgent, isStepCount } from "ai";
+import { ToolLoopAgent, isStepCount, pruneMessages } from "ai";
 import { resolve, join } from "node:path";
 import { readFileSync, existsSync } from "node:fs";
 import { buildSystemPrompt } from "./src/system";
@@ -72,7 +72,10 @@ const agent = new ToolLoopAgent({
         console.error(
             `Step ${stepNumber}: ${usage.inputTokens} input, ${usage.outputTokens} output`,
         );
-    }
+    },
+    prepareStep: ({ messages }) => ({
+        messages: pruneMessages({ messages, toolCalls: "before-last-3-messages" }),
+    })
 });
 
 // 3. Run the agent inside the lifecycle
