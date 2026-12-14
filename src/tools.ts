@@ -1,5 +1,5 @@
 import type { Sandbox } from "./sandbox";
-import { tool } from "ai";
+import { ToolLoopAgent, isStepCount, tool } from "ai";
 import { z } from "zod";
 
 const MAX_READ_LINES = 500;
@@ -133,6 +133,40 @@ USAGE: command is a single shell string. Commands not approved by the
                     : stdout;
 
             return cappedStdout;
+        },
+    });
+}
+
+export function createTaskTool(sandbox: Sandbox, parentTools: {
+    read: ReturnType<typeof createReadTool>;
+    grep: ReturnType<typeof createGrepTool>;
+}) {
+    return tool({
+        description: `Delegate research to a read-only subagent.
+WHEN TO USE: investigating a codebase, finding patterns, gathering context
+  across many files.
+WHEN NOT TO USE: making changes (the subagent cannot write or run commands).
+DO NOT USE FOR: tasks that need decisions or askUser interactions.`,
+        inputSchema: z.object({
+            description: z.string().describe("What the subagent should investigate"),
+        }),
+        execute: async ({ description }) => {
+            const explorer = new ToolLoopAgent({
+                model: "nvidia/nemotron-3.5-lightning-free",
+                instructions: `You are an explorer agent. Investigate and report back concisely.
+Working directory: ${sandbox.workingDirectory}`,
+                tools: { read: parentTools.read, grep: parentTools.grep },
+                stopWhen: isStepCount(5),
+            });
+
+            try {
+                const { text, steps } = await explorer.generate({ prompt: description });
+                return text
+                    ? `[Explorer: ${steps.length} steps]\n${text}`
+                    : "(no response from subagent)";
+            } catch (e: any) {
+                return `Subagent error: ${e.message}`;
+            }
         },
     });
 }
