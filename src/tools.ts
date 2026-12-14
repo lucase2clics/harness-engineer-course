@@ -4,6 +4,7 @@ import { z } from "zod";
 
 const MAX_READ_LINES = 500;
 const MAX_GREP_MATCHES = 50;
+const MAX_BASH_CHARS = 5000;
 
 // Wrap a value in single quotes so the shell treats it as one literal argument.
 function shellQuote(value: string): string {
@@ -87,11 +88,14 @@ EXAMPLES:
             if (exitCode === 1) return `No matches found for "${pattern}".`;
             if (exitCode !== 0) return `Error searching: ${stdout.trim()}`;
 
-            const matches = stdout.trim().split("\n").map((line) => line.replace(/^\.\//, ""));
-            const shown = matches.slice(0, MAX_GREP_MATCHES).join("\n");
-            return matches.length > MAX_GREP_MATCHES
-                ? `${shown}\n... (${matches.length - MAX_GREP_MATCHES} more matches, narrow with path or glob)`
-                : shown;
+            const lines = stdout.trim().split("\n").filter(Boolean);
+            const MAX_MATCHES = 50;
+            const truncated = lines.length > MAX_MATCHES;
+            const result = truncated ? lines.slice(0, MAX_MATCHES) : lines;
+
+            return truncated
+                ? result.join("\n") + `\n... (${lines.length} total, showing first ${MAX_MATCHES})`
+                : result.join("\n") || "No matches found.";
         },
     });
 }
@@ -120,8 +124,15 @@ USAGE: command is a single shell string. Commands not approved by the
             if (requiresApproval({ command })) {
                 return `Blocked: "${command}" requires approval.`;
             }
-            const { stdout } = await sandbox.exec(command);
-            return stdout || "(no output)";
+
+            const { stdout } = await sandbox.exec(command) || "(no output)";
+            const cappedStdout =
+                stdout.length > MAX_BASH_CHARS
+                    ? stdout.slice(-MAX_BASH_CHARS) +
+                    `\n... (truncated, showing last ${MAX_BASH_CHARS} chars)`
+                    : stdout;
+
+            return cappedStdout;
         },
     });
 }
