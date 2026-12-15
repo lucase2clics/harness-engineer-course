@@ -4,7 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { buildSystemPrompt } from "./src/system";
 import { createLocalSandbox } from "./src/sandbox-local";
 import { createJustBashSandbox } from "./src/sandbox-just-bash";
-import {createReadTool, createGrepTool, createBashTool, createTaskTool} from "./src/tools";
+import {createReadTool, createGrepTool, createBashTool, createTaskTool, createAskUserTool} from "./src/tools";
 import type { Sandbox, SandboxLifecycle } from "./src/sandbox";
 import {addCacheControl} from "./src/cache.ts";
 import { createApproval } from "./src/approval";
@@ -33,7 +33,8 @@ const lifecycle: SandboxLifecycle = {};
 const tools = {
     read: createReadTool(sandbox),
     grep: createGrepTool(sandbox),
-    bash: createBashTool(sandbox, createApproval({ mode: "interactive" }))
+    bash: createBashTool(sandbox, createApproval({ mode: "interactive" })),
+    askUser: createAskUserTool()
 };
 
 const toolsWithDelegation = {
